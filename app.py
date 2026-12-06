@@ -304,3 +304,250 @@ st.markdown("---")
 st.caption("AI CROWD MONITORING | YOLOv8 | PYTORCH | STREAMLIT")
 
 
+# ==========================================
+# VIDEO-BASED CROWD COUNTING
+# ==========================================
+
+import cv2
+import tempfile
+import os
+import pandas as pd
+
+st.markdown("---")
+st.header("🎥 Video-Based Crowd Analysis")
+
+st.write(
+    "Upload a crowd video to detect, track and count "
+    "people throughout the video."
+)
+
+video_file = st.file_uploader(
+    "Upload Crowd Video",
+    type=["mp4", "avi", "mov"],
+    key="crowd_video"
+)
+
+if video_file is not None:
+
+    st.video(video_file)
+
+    frame_interval = st.slider(
+        "Process every Nth frame",
+        min_value=1,
+        max_value=10,
+        value=2,
+        help="Higher values process fewer frames and run faster."
+    )
+
+    if st.button("ANALYZE CROWD VIDEO"):
+
+        input_path = None
+        output_path = None
+
+        try:
+            with tempfile.NamedTemporaryFile(
+                delete=False, suffix=".mp4"
+            ) as temp_input:
+                temp_input.write(video_file.getvalue())
+                input_path = temp_input.name
+
+            cap = cv2.VideoCapture(input_path)
+
+            if not cap.isOpened():
+                st.error("Unable to open the uploaded video.")
+                st.stop()
+
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+            if fps <= 0 or width <= 0 or height <= 0:
+                st.error("Invalid video properties.")
+                st.stop()
+
+            if total_frames > 0 and total_frames / fps > 120:
+                st.error(
+                    "Please upload a video shorter than 2 minutes "
+                    "for this initial cloud implementation."
+                )
+                st.stop()
+
+            output_path = tempfile.mktemp(suffix=".mp4")
+
+            output_fps = max(fps / frame_interval, 1)
+
+            writer = cv2.VideoWriter(
+                output_path,
+                cv2.VideoWriter_fourcc(*"mp4v"),
+                output_fps,
+                (width, height)
+            )
+
+            if not writer.isOpened():
+                cap.release()
+                st.error("Unable to create the output video.")
+                st.stop()
+
+            model = load_model()
+
+            frame_counts = []
+            timestamps = []
+            unique_ids = set()
+
+            frame_number = 0
+            processed_frames = 0
+
+            progress = st.progress(0)
+            status = st.empty()
+
+            while True:
+
+                success, frame = cap.read()
+
+                if not success:
+                    break
+
+                if frame_number % frame_interval == 0:
+
+                    results = model.track(
+                        frame,
+                        persist=True,
+                        classes=[0],
+                        conf=confidence_threshold,
+                        imgsz=image_size,
+                        iou=iou_threshold,
+                        tracker="bytetrack.yaml",
+                        verbose=False
+                    )
+
+                    result = results[0]
+                    boxes = result.boxes
+
+                    people_count = len(boxes)
+
+                    if boxes.id is not None:
+                        track_ids = (
+                            boxes.id.int().cpu().tolist()
+                        )
+                        unique_ids.update(track_ids)
+
+                    annotated_frame = result.plot()
+
+                    writer.write(annotated_frame)
+
+                    timestamp = frame_number / fps
+
+                    frame_counts.append(people_count)
+                    timestamps.append(round(timestamp, 2))
+
+                    processed_frames += 1
+
+                    if total_frames > 0:
+                        progress.progress(
+                            min(frame_number / total_frames, 1.0)
+                        )
+
+                    status.write(
+                        f"Processing frame {frame_number} | "
+                        f"People detected: {people_count}"
+                    )
+
+                frame_number += 1
+
+            cap.release()
+            writer.release()
+
+            progress.progress(1.0)
+            status.success("Video analysis completed!")
+
+            if not frame_counts:
+                st.warning("No frames were processed.")
+                st.stop()
+
+            # Crowd statistics
+            peak_count = max(frame_counts)
+            average_count = sum(frame_counts) / len(frame_counts)
+            final_count = frame_counts[-1]
+
+            st.subheader("📊 Video Crowd Statistics")
+
+            col1, col2 = st.columns(2)
+            col3, col4 = st.columns(2)
+
+            col1.metric("Peak Crowd", peak_count)
+            col2.metric("Average Crowd", f"{average_count:.1f}")
+            col3.metric("Final Frame Count", final_count)
+            col4.metric("Unique Tracked IDs", len(unique_ids))
+
+            # Occupancy analysis
+            occupancy = final_count / capacity * 100
+
+            st.subheader("Venue Occupancy")
+
+            st.metric(
+                "Final Frame Occupancy",
+                f"{occupancy:.1f}%"
+            )
+
+            st.progress(min(occupancy / 100, 1.0))
+
+            if occupancy >= alert_threshold:
+                st.error("🚨 OVERCROWDING ALERT!")
+            else:
+                st.success("Venue is below the alert threshold.")
+
+            # Crowd variation graph
+            st.subheader("📈 Crowd Variation Over Time")
+
+            chart_data = pd.DataFrame({
+                "Time (seconds)": timestamps,
+                "People": frame_counts
+            })
+
+            st.line_chart(
+                chart_data.set_index("Time (seconds)")
+            )
+
+            # Processed video
+            if os.path.exists(output_path):
+                with open(output_path, "rb") as output:
+                    processed_video = output.read()
+
+                st.subheader("🎬 Processed Crowd Video")
+
+                st.video(processed_video)
+
+                st.download_button(
+                    "⬇️ Download Processed Video",
+                    data=processed_video,
+                    file_name="crowd_analysis.mp4",
+                    mime="video/mp4"
+                )
+
+            # Download report
+            report = chart_data.to_csv(index=False)
+
+            st.download_button(
+                "⬇️ Download Crowd Analysis CSV",
+                data=report,
+                file_name="crowd_analysis_report.csv",
+                mime="text/csv"
+            )
+
+            st.success("Crowd analysis report generated!")
+
+        except Exception as e:
+            st.error(f"Video processing error: {e}")
+
+        finally:
+            if 'cap' in locals():
+                cap.release()
+
+            if 'writer' in locals():
+                writer.release()
+
+            for path in [input_path, output_path]:
+                if path and os.path.exists(path):
+                    os.remove(path)
+
